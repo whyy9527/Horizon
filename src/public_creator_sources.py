@@ -1,11 +1,16 @@
 """Dated public catalog records and archived video chart observations."""
 import asyncio
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta
 import re
 from urllib.parse import urljoin, urlsplit
 
+from zoneinfo import ZoneInfo
+
 from bs4 import BeautifulSoup
 import httpx
+
+
+BEIJING = ZoneInfo("Asia/Shanghai")
 
 
 async def github(client, query):
@@ -56,6 +61,37 @@ async def models(client, cutoff, day):
     return [r for r in await asyncio.gather(*(card(r) for r in recent[:20])) if r]
 
 
+async def huggingface_posts(client, cutoff, day):
+    response = await client.get("https://huggingface.co/api/posts", params={"limit": 50})
+    response.raise_for_status()
+    rows = []
+    for post in response.json()["socialPosts"]:
+        published = datetime.fromisoformat(post["publishedAt"].replace("Z", "+00:00")).astimezone(BEIJING)
+        body = post["rawContent"].strip()
+        if not body or not cutoff <= published.date() <= day:
+            continue
+        headline = body.splitlines()[0][:160]
+        if headline == body:
+            headline = f"{post['author']['name']}: {headline}"
+        rows.append(dict(title=headline, url=urljoin("https://huggingface.co", post["url"]),
+                         source="Hugging Face Posts", published_at=published.isoformat(), publication_basis="community_post",
+                         content=body, attention=f"Hugging Face · {post['numComments']} comments"))
+    return rows
+
+
+async def openrouter_models(client, cutoff, day):
+    response = await client.get("https://openrouter.ai/api/v1/models")
+    response.raise_for_status()
+    rows = []
+    for model in response.json()["data"]:
+        listed = datetime.fromtimestamp(model["created"], tz=BEIJING)
+        if cutoff <= listed.date() <= day and model.get("description"):
+            rows.append(dict(title=model["name"], url="https://openrouter.ai/" + model["id"],
+                             source="OpenRouter", published_at=listed.isoformat(), publication_basis="catalog_listing",
+                             content=model["description"]))
+    return rows
+
+
 async def video_chart(client, day):
     root = "https://kworb.net/youtube/weekly/"
     page = await client.get(root + "archive.html")
@@ -101,6 +137,8 @@ async def collect_creator_sources(day):
     async with httpx.AsyncClient(timeout=20, follow_redirects=True, headers={"User-Agent": "Horizon/1.0"}) as client:
         span = f"created:{cutoff}..{day} fork:false"
         calls = {"huggingface_trending": models(client, cutoff, day),
+                 "huggingface_posts": huggingface_posts(client, cutoff, day),
+                 "openrouter_models": openrouter_models(client, cutoff, day),
                  "github_ai_tools": github(client, f"topic:ai {span}"),
                  "github_vibe_coded": github(client, f'"vibe-coded" in:description {span}'),
                  "youtube_chart_archive": video_chart(client, day)}
