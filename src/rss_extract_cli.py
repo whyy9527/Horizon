@@ -14,7 +14,8 @@ from pydantic import BaseModel, Field, field_validator
 
 from .extractors import ExtractorRegistry
 from .models import ExtractorConfig, RSSSourceConfig
-from .public_social_boards import collect
+from .public_creator_sources import collect_creator_sources
+from .public_social_boards import BEIJING, collect
 from .public_social_works import work_address
 from .scrapers.rss import RSSScraper
 
@@ -53,6 +54,7 @@ class RSSExtractionSources(BaseModel):
 
     rss: List[RSSSourceConfig] = Field(default_factory=list)
     social_trends: SocialBoardsConfig | None = None
+    creator_catalogs: bool = False
 
 
 class RSSExtractionConfig(BaseModel):
@@ -149,6 +151,8 @@ async def run(args: argparse.Namespace) -> dict:
                 logger.warning("%s: %s", result.source_name, error)
         source_receipts.append(receipt)
     return {
+        **({"creator_catalogs": await collect_creator_sources(datetime.now(BEIJING).date())}
+           if config.sources.creator_catalogs else {}),
         "schema_version": 1,
         "generated_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
         "since": since.isoformat(timespec="seconds"),
