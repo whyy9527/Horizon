@@ -52,3 +52,30 @@ def test_cross_vendor_discovery_keeps_listing_and_community_dates():
     assert models[0]["publication_basis"] == "catalog_listing"
     assert posts[0]["published_at"] == "2026-12-04T01:00:00+08:00"
     assert posts[0]["content"] == "New tool."
+
+
+def test_aa_discovery_preserves_source_text_and_reports_failed_article():
+    from src.public_creator_sources import artificial_analysis_articles
+
+    def reply(request):
+        if request.url.path == "/articles":
+            cards = "".join(f'<a href="/articles/{slug}"><h3>{slug}</h3><p>{stamp}</p></a>'
+                            for slug, stamp in [("new", "December 2, 2026"), ("unavailable", "December 1, 2026"),
+                                                ("old", "October 1, 2026")])
+            return httpx.Response(200, text=cards)
+        if request.url.path == "/articles/unavailable":
+            return httpx.Response(503)
+        assert request.url.path == "/articles/new"
+        return httpx.Response(200, text='<meta property="article:published_time" content="2026-12-02">'
+                              '<div data-sanity="type=article;path=body"><p>Measured result.</p></div>')
+
+    async def run():
+        errors = []
+        async with httpx.AsyncClient(transport=httpx.MockTransport(reply)) as client:
+            records = await artificial_analysis_articles(client, date(2026, 11, 4), date(2026, 12, 4), errors)
+        return records, errors
+
+    records, errors = asyncio.run(run())
+    assert [r["content"] for r in records] == ["Measured result."]
+    assert records[0]["publication_basis"] == "analysis_published"
+    assert errors[0]["url"].endswith("/articles/unavailable")

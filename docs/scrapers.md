@@ -24,7 +24,7 @@ read `result.items` and inspect `result.status` / `result.failures`.
 ## Public creator catalogs in RSS extraction
 
 Set `sources.creator_catalogs` to `true` in the config passed to
-`python -m src.rss_extract_cli` to include recent Hugging Face models and community posts, OpenRouter model listings, GitHub
+`python -m src.rss_extract_cli` to include recent Hugging Face models and community posts, OpenRouter model listings, dated articles from Artificial Analysis, GitHub
 AI tools and vibe-coded projects, and a previous-year YouTube weekly chart.
 The `creator_catalogs` output contains the Beijing collection date, source
 records, and one receipt per catalog. Model and repository dates identify

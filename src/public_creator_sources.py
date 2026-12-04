@@ -92,6 +92,46 @@ async def openrouter_models(client, cutoff, day):
     return rows
 
 
+async def artificial_analysis_articles(client, cutoff, day, failures):
+    index = await client.get("https://artificialanalysis.ai/articles")
+    index.raise_for_status()
+    page = BeautifulSoup(index.text, "html.parser")
+    links = page.select('a[href^="/articles/"]:has(h3):has(p)')
+    if not links:
+        raise ValueError("Artificial Analysis article index has no dated cards")
+
+    records = []
+    for link in links:
+        url = urljoin(str(index.url), link["href"])
+        try:
+            listed = datetime.strptime(link.p.get_text(strip=True), "%B %d, %Y").date()
+            if not cutoff <= listed <= day:
+                continue
+            article = await client.get(url)
+            article.raise_for_status()
+            doc = BeautifulSoup(article.text, "html.parser")
+            published = doc.select_one('meta[property="article:published_time"]')
+            body = doc.select_one('[data-sanity*="path=body"]') or doc.select_one("main main")
+            if not published or not body:
+                raise ValueError("Missing AA publication date or article body")
+            stamp = date.fromisoformat(published["content"][:10])
+            if not cutoff <= stamp <= day:
+                continue
+            paragraphs = [node.get_text(" ", strip=True) for node in body.select("p, li") if not node.find("p")]
+            content = "\n".join(filter(None, paragraphs))
+            if not content:
+                raise ValueError("Empty AA article body")
+            record = dict(title=link.h3.get_text(" ", strip=True), url=url, source="Artificial Analysis",
+                          published_at=stamp.isoformat(), publication_basis="analysis_published", content=content)
+            image = doc.select_one('meta[property="og:image"][content]')
+            if image:
+                record["cover_url"] = urljoin(url, image["content"])
+            records.append(record)
+        except (httpx.HTTPError, ValueError, KeyError) as error:
+            failures.append(dict(url=url, error=str(error)))
+    return records
+
+
 async def video_chart(client, day):
     root = "https://kworb.net/youtube/weekly/"
     page = await client.get(root + "archive.html")
@@ -136,7 +176,9 @@ async def collect_creator_sources(day):
     cutoff = day - timedelta(days=30)
     async with httpx.AsyncClient(timeout=20, follow_redirects=True, headers={"User-Agent": "Horizon/1.0"}) as client:
         span = f"created:{cutoff}..{day} fork:false"
-        calls = {"huggingface_trending": models(client, cutoff, day),
+        aa_failures = []
+        calls = {"artificial_analysis": artificial_analysis_articles(client, cutoff, day, aa_failures),
+                 "huggingface_trending": models(client, cutoff, day),
                  "huggingface_posts": huggingface_posts(client, cutoff, day),
                  "openrouter_models": openrouter_models(client, cutoff, day),
                  "github_ai_tools": github(client, f"topic:ai {span}"),
@@ -148,5 +190,8 @@ async def collect_creator_sources(day):
                 receipts.append(dict(source=name, status="error", error=str(result)))
             else:
                 items.update((row["url"], row) for row in result)
-                receipts.append(dict(source=name, status="ok", item_count=len(result)))
+                receipt = dict(source=name, status="ok", item_count=len(result))
+                if name == "artificial_analysis" and aa_failures:
+                    receipt.update(status="partial" if result else "error", failed_articles=aa_failures)
+                receipts.append(receipt)
         return dict(date=day.isoformat(), items=list(items.values()), source_receipts=receipts)
